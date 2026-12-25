@@ -1,3 +1,7 @@
+# Floating latest bases on purpose: the fortnightly rolling-update
+# workflow (.github/workflows/update-deps.yml) rebuilds, smoke-tests and
+# republishes the image, so this always tracks the newest Alpine, Go
+# builder and apk packages without anyone bumping pins by hand.
 FROM golang:alpine AS builder
 WORKDIR /app
 
