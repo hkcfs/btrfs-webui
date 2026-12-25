@@ -1,0 +1,62 @@
+name: Rolling image update
+
+# The Dockerfile tracks floating latest bases on purpose (golang:alpine,
+# alpine:latest, unpinned apk packages). Every two weeks this workflow
+# rebuilds from whatever is newest upstream, smoke-tests the image via
+# scripts/check-latest.sh, and republishes it to GHCR as :rolling plus
+# a dated tag. Nobody bumps versions by hand; if a new upstream release
+# breaks the build or the smoke test, this workflow goes red in Actions
+# and nothing is published.
+
+on:
+  schedule:
+    # 04:00 UTC on the 1st and 15th of each month.
+    - cron: "0 4 1,15 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: rolling-update
+  cancel-in-progress: false
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build latest and smoke-test
+        run: ./scripts/check-latest.sh
+
+      - name: Set up QEMU for multi-platform builds (AMD64 + ARM64)
+        uses: docker/setup-qemu-action@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v2
+
+      - name: Log into GitHub Container Registry
+        uses: docker/login-action@v2
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: tags
+        run: |
+          echo "rolling=ghcr.io/${{ github.repository }}:rolling" >> "$GITHUB_OUTPUT"
+          echo "dated=ghcr.io/${{ github.repository }}:$(date -u +%Y.%m.%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push rolling image
+        uses: docker/build-push-action@v4
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.tags.outputs.rolling }}
+            ${{ steps.tags.outputs.dated }}
