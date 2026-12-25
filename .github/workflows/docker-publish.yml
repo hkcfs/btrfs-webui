@@ -7,6 +7,9 @@ on:
     tags: [ 'v*.*.*' ]
   pull_request:
     branches: [ "main" ]
+  # Manual runs from the Actions tab ("Run workflow"): rebuilds and
+  # republishes the image from the selected branch.
+  workflow_dispatch:
 
 env:
   # Use docker.io for Docker Hub if empty

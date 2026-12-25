@@ -1,8 +1,25 @@
 name: Release Binaries
 
+# Mirrors Docker Publish: binaries are built and published on every push
+# to main, refreshed every two weeks by the schedule, and on demand from
+# the Actions tab ("Run workflow"). Normal builds land on the rolling
+# release (tag: rolling) with the asset names replaced each run.
+# Version builds attach to the GitHub release instead, either when a
+# release is created in the UI or when a v* tag is pushed.
+
 on:
+  push:
+    branches: [ "main" ]
   release:
     types: [created]
+  schedule:
+    # 04:00 UTC on the 1st and 15th of each month, same as the rolling
+    # Docker image refresh in update-deps.yml.
+    - cron: "0 4 1,15 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   releases:
@@ -18,16 +35,47 @@ jobs:
 
       - name: Build Linux AMD64
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o btrfs-manager-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o btrfs-manager-linux-amd64 ./cmd/server
 
       - name: Build Linux ARM64
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o btrfs-manager-linux-arm64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o btrfs-manager-linux-arm64 ./cmd/server
 
+      # Version releases: attach the binaries to the tag's release.
       - name: Upload Binaries to Release
         uses: softprops/action-gh-release@v1
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
+            btrfs-manager-linux-amd64
+            btrfs-manager-linux-arm64
+
+      # Everything else (main pushes, the fortnightly schedule, manual
+      # runs on main): refresh the rolling release assets in place,
+      # the same always-fresh behaviour as the :rolling Docker image.
+      - name: Publish binaries to rolling release
+        if: github.ref == 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view rolling >/dev/null 2>&1; then
+            gh release create rolling --prerelease \
+              --title "Rolling binaries" \
+              --notes "Rolling builds of btrfs-manager from main, refreshed automatically by the Release Binaries workflow. Prefer the Docker image (ghcr.io/${{ github.repository }}:rolling) unless you specifically want the bare binaries." \
+              --target main
+          fi
+          gh release upload rolling \
+            btrfs-manager-linux-amd64 \
+            btrfs-manager-linux-arm64 \
+            --clobber
+
+      # Manual runs on a feature branch publish nowhere; keep the
+      # binaries on the run page so they can still be downloaded.
+      - name: Upload binaries as workflow artifacts
+        uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        with:
+          name: btrfs-manager-binaries
+          path: |
             btrfs-manager-linux-amd64
             btrfs-manager-linux-arm64
