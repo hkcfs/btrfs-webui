@@ -89,13 +89,19 @@ func runPipeline(cmds [][]string) ([]byte, error) {
 	if len(cmds) == 0 {
 		return nil, nil
 	}
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	// One stderr buffer per stage: sharing a single bytes.Buffer across
+	// concurrent copy goroutines is a data race.
+	stderrs := make([]bytes.Buffer, len(cmds))
 	procs := make([]*exec.Cmd, len(cmds))
 	var pipes []*os.File
 	var prevRead *os.File
 	for i, c := range cmds {
+		if len(c) == 0 {
+			return nil, fmt.Errorf("empty command in pipeline stage %d", i)
+		}
 		cmd := exec.Command(c[0], c[1:]...)
-		cmd.Stderr = &stderr
+		cmd.Stderr = &stderrs[i]
 		if prevRead != nil {
 			cmd.Stdin = prevRead
 		}
@@ -115,6 +121,13 @@ func runPipeline(cmds [][]string) ([]byte, error) {
 
 	for i := range procs {
 		if err := procs[i].Start(); err != nil {
+			// Reap any stages that did start so they don't linger as zombies.
+			for _, f := range pipes {
+				f.Close()
+			}
+			for j := i - 1; j >= 0; j-- {
+				procs[j].Wait()
+			}
 			return nil, err
 		}
 	}
@@ -130,7 +143,11 @@ func runPipeline(cmds [][]string) ([]byte, error) {
 			firstErr = err
 		}
 	}
-	return append(stdout.Bytes(), stderr.Bytes()...), firstErr
+	out := stdout.Bytes()
+	for i := range stderrs {
+		out = append(out, stderrs[i].Bytes()...)
+	}
+	return out, firstErr
 }
 
 func runAsync(opType, emoji, path, cmdStr string, run func() ([]byte, error)) int64 {

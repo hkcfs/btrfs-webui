@@ -33,8 +33,8 @@ var (
 func newSessionToken() string {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		// Practically unreachable; still make it unique.
-		b = []byte(time.Now().UTC().String() + ":" + core.State.Config.LogLevel)
+		// Fail closed: never fall back to a predictable token.
+		return ""
 	}
 	return hex.EncodeToString(b)
 }
@@ -42,17 +42,18 @@ func newSessionToken() string {
 // isAuthed reports whether the request carries the current valid session
 // cookie, compared in constant time.
 func isAuthed(r *http.Request) bool {
+	// Snapshot under the lock; a concurrent login may rotate the token.
 	authMu.Lock()
-	ok := validToken != "" && time.Now().Before(tokenExpiry)
+	token, expiry := validToken, tokenExpiry
 	authMu.Unlock()
-	if !ok {
+	if token == "" || !time.Now().Before(expiry) {
 		return false
 	}
 	cookie, err := r.Cookie("session_token")
 	if err != nil {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(validToken)) == 1
+	return subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(token)) == 1
 }
 
 func AuthMiddleware(next http.HandlerFunc) http.HandlerFunc {
@@ -163,17 +164,23 @@ func HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// Constant-time compare; also refuse empty passwords so a missing
 	// PASSWORD env var cannot be "logged into" with an empty field.
 	if expected != "" && subtle.ConstantTimeCompare([]byte(pass), []byte(expected)) == 1 {
-		authMu.Lock()
-		validToken = newSessionToken()
-		tokenExpiry = time.Now().Add(sessionDuration)
-		authMu.Unlock()
+		token := newSessionToken()
+		if token == "" {
+			http.Error(w, "Internal Server Error", 500)
+			return
+		}
 
+		authMu.Lock()
+		validToken = token
+		tokenExpiry = time.Now().Add(sessionDuration)
+		expires := tokenExpiry
 		loginAttempts[ip] = 0
+		authMu.Unlock()
 
 		http.SetCookie(w, &http.Cookie{
 			Name:     "session_token",
-			Value:    validToken,
-			Expires:  tokenExpiry,
+			Value:    token,
+			Expires:  expires,
 			Path:     "/",
 			HttpOnly: true,
 			// Strict blocks cross-site requests from carrying the cookie,
